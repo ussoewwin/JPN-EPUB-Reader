@@ -67,7 +67,7 @@ slapped on. It is a custom `View` that:
   landmark navs are ignored. Synthetic subheadings for `<h*>` and
   `font-1emNN` patterns without `id`; fragment-range grouping for
   heavily fragmented spines; chapter lists parsed from in-book TOC
-  pages (sparse-nav commercial reprints with cross-file links only in
+  pages (sparse-nav reprints with cross-file links only in
   the body TOC).
 - Chapter navigation: previous / next chapter and a table-of-contents
   jump.

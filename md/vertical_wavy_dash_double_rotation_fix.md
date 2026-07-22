@@ -7,7 +7,7 @@ This document explains the native Canvas vertical typesetting fix for
 **sideways (horizontal)** inside a vertical column.
 
 No book titles, imprint names, or other proper nouns are used below.
-Examples use generic commercial EPUB patterns only.
+Examples use generic EPUB patterns only.
 
 ---
 
@@ -53,7 +53,7 @@ visually looks like the character is “still horizontal”.
 
 ## 2. Root cause
 
-There are **two camps** of commercial vertical fiction EPUBs. The same
+There are **two camps** of vertical fiction EPUBs. The same
 Unicode code point must be handled differently.
 
 ### 2.1 Camp A — plain `writing-mode: vertical-rl`
@@ -138,7 +138,7 @@ Branching is **per TextRun / per class**, not a hardcoded list of titles.
      * CSS class -> text-orientation policy map, collected from every
      * stylesheet in the EPUB at parse time.
      *
-     * Why this exists: commercial vertical-fiction EPUBs split into
+     * Why this exists: vertical-fiction EPUBs split into
      * two camps for the same dash/tilde/ellipsis characters.
      *   - Plain `writing-mode: vertical-rl`: the EPUB ships U+2015 /
      *     U+2500 / U+2026 / U+FF5E expecting them to be laid out
@@ -594,6 +594,6 @@ list + vert-clear-on-rotate.
 
 ## 8. Related prior work
 
-Same **“commercial EPUB layout assumptions differ; detect from the file,
+Same **“EPUB layout assumptions differ; detect from the file,
 do not hardcode titles”** pattern as gaiji / image-role classification
 (`ImageRoleClassifier`). Orientation is the punctuation-side analogue.

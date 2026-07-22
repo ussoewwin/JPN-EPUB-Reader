@@ -19,7 +19,7 @@ This method evaluates whether the EPUB is a manga. It checks if the number of su
 4. **`extractMangaPages` Method (Performance & Accuracy)**:
 This is the core extraction logic for manga assets.
 - **Fast Text-Check**: We sample the first 10 spine items. We use a high-speed raw byte scanner `indexOfAscii` to look for `<p`, `<h1`, `<h2`, and `<h3`. If more than half the sample contains these text tags, we immediately abort image extraction. This guarantees zero performance penalty for regular text EPUBs.
-- **Targeted Regex Extraction**: We avoid generic `href` lookups (which would falsely grab CSS or font files). Instead, we specifically target SVG-wrapped images (`<image xlink:href="...">` or `<image href="...">`) and standard HTML images (`<img src="...">`), which are the two standard ways commercial publishers format fixed-layout EPUBs.
+- **Targeted Regex Extraction**: We avoid generic `href` lookups (which would falsely grab CSS or font files). Instead, we specifically target SVG-wrapped images (`<image xlink:href="...">` or `<image href="...">`) and standard HTML images (`<img src="...">`), which are the two standard ways publishers format fixed-layout EPUBs.
 - **Path Resolution**: The extracted paths are passed through `resolveHref` and `normalizePath` to ensure they accurately match the keys in our `resources` map, guaranteeing that the `MangaView` can retrieve the byte arrays later.
 
 ### Full Source Code

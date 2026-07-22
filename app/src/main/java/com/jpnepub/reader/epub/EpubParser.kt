@@ -29,7 +29,7 @@ data class EpubBook(
      * CSS class -> text-orientation policy map, collected from every
      * stylesheet in the EPUB at parse time.
      *
-     * Why this exists: commercial vertical-fiction EPUBs split into
+     * Why this exists: vertical-fiction EPUBs split into
      * two camps for the same dash/tilde/ellipsis characters.
      *   - Plain `writing-mode: vertical-rl`: the EPUB ships U+2015 /
      *     U+2500 / U+2026 / U+FF5E expecting them to be laid out

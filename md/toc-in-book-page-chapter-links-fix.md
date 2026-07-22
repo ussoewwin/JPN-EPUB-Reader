@@ -8,7 +8,7 @@
 
 ### 1.1 Symptom
 
-On **a commercial light-novel reprint EPUB** (nav lists only cover, in-book TOC, and colophon) and similar titles, opening **Settings → Table of contents** showed only three top-level entries:
+On **a light-novel reprint EPUB** (nav lists only cover, in-book TOC, and colophon) and similar titles, opening **Settings → Table of contents** showed only three top-level entries:
 
 | # | Title (nav) | href |
 |---|-------------|------|
@@ -27,7 +27,7 @@ The TOC dialog should list chapter titles as **indented children** under the nav
 ### 1.3 Reference EPUB
 
 ```
-some-commercial-reprint.epub
+some-sparse-nav-reprint.epub
 ```
 
 (Generic Japanese light-novel **reprint** with sparse `nav` / NCX and a dense in-book TOC page.)
@@ -457,7 +457,7 @@ Both must align for the new parser to run **and** the file must be in a parent�
 |-----------|----------|
 | Sparse-nav reprint (sample above) | Chapter titles under “Table of contents”; tap jumps to chapter |
 | Bundled volume with `p-toc` + `font-1em` TOC page | No polluted children (v1.06 behavior) |
-| Nav-complete commercial EPUB | Unchanged top-level TOC |
+| Nav-complete EPUB | Unchanged top-level TOC |
 | `font-1em` subheading novel | Subheadings under correct parents |
 | Heavily fragmented NCX | Fragment-scoped children only |
 | Manga EPUB | Image reader; TOC unchanged |

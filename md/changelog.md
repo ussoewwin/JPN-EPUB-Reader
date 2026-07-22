@@ -8,7 +8,7 @@ semantic-version guarantees yet.
 
 ### Vertical typesetter — wavy dash / tilde double-rotation in tategaki
 
-- **Symptom:** In some commercial vertical-fiction EPUBs, full-width wavy dash / tilde glyphs (e.g. U+FF5E / U+301C) appeared oriented **horizontally** inside vertical columns, as if the dash ran across the line instead of down it.
+- **Symptom:** In some vertical-fiction EPUBs, full-width wavy dash / tilde glyphs (e.g. U+FF5E / U+301C) appeared oriented **horizontally** inside vertical columns, as if the dash ran across the line instead of down it.
 - **Root cause (Camp A):** For plain `writing-mode: vertical-rl` runs, OpenType `'vert'` already verticalizes those glyphs, and the Canvas path also rotated them 90°. The two rotations cancelled, so the ink looked horizontal again.
 - **Root cause (Camp B):** Classes with CSS `text-orientation: sideways` / `upright` must **not** get an extra Canvas rotate (that would double-rotate). Hard-coding publisher/book lists is forbidden; orientation must come from CSS class scan.
 - **Fix:**
@@ -34,7 +34,7 @@ md/vertical_wavy_dash_double_rotation_fix.md
 
 ### ImageRoleClassifier — `class_s2K*` inline gaiji
 
-- **Symptom:** In some commercial vertical-fiction EPUBs, publisher token images marked with `class_s2K*` (for example `class_s2K7`, often inside `<ruby><rb>`) appeared as large centered illustrations on a tinted block instead of 1em inline glyphs in the text column.
+- **Symptom:** In some vertical-fiction EPUBs, publisher token images marked with `class_s2K*` (for example `class_s2K7`, often inside `<ruby><rb>`) appeared as large centered illustrations on a tinted block instead of 1em inline glyphs in the text column.
 - **Root cause:** `ImageRoleClassifier` treated only `class_s3*` / `class_s3x*` as explicit gaiji classes. `class_s2K*` images were scored as block illustrations (128px penalty), so `VerticalLayoutEngine` laid them out as HALFPAGE/FULLPAGE centered images despite CSS `height: 1em; width: 1em`.
 - **Fix:** Added `CLASS_S2K_GAIJI_IMG_RE` (`^class_s2k[a-z0-9]+$`, classes are lowercased during tokenization) to the explicit gaiji class check in `scoreExplicitClasses()`.
 
@@ -68,7 +68,7 @@ app/src/main/java/com/jpnepub/reader/epub/EpubParser.kt
 
 ### TOC — chapter links from in-book TOC pages
 
-- **Summary:** Some commercial EPUBs (especially **sparse-nav reprints** that list only cover, in-book TOC, and colophon in `nav` / NCX) expose real chapter titles as cross-file `<a href="chapter.xhtml#anchor">` links inside a dedicated in-book TOC XHTML page. v1.06 in-book TOC suppression and span/heading scanners left those nav parents with empty children. This release adds `parseTocPageChapterLinks()` in `EpubParser` so the TOC dialog lists chapter titles as indented children under the in-book TOC entry and navigates to the correct chapter targets.
+- **Summary:** Some EPUBs (especially **sparse-nav reprints** that list only cover, in-book TOC, and colophon in `nav` / NCX) expose real chapter titles as cross-file `<a href="chapter.xhtml#anchor">` links inside a dedicated in-book TOC XHTML page. v1.06 in-book TOC suppression and span/heading scanners left those nav parents with empty children. This release adds `parseTocPageChapterLinks()` in `EpubParser` so the TOC dialog lists chapter titles as indented children under the in-book TOC entry and navigates to the correct chapter targets.
 - **Release (GitHub):** https://github.com/ussoewwin/JPN-EPUB-Reader/releases/tag/v1.13
 
 ## v1.12
