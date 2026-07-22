@@ -38,6 +38,8 @@ captures/
 # -----------------------------
 # Test / sample books (copyrighted content must not be pushed)
 # -----------------------------
+sample/
+非公開/
 *.epub
 epub_unzipped/
 _epub_dump/

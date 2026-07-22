@@ -94,6 +94,15 @@ class ContentExtractor {
         // <div class="class_sN-0"><img class="class_sN-1"> のようなラッパー判定に使う。
         val blockClassStack = ArrayDeque<String>()
 
+        // ---- text-orientation 伝播用 class スタック ----
+        // 全要素 (block / inline 問わず) の class をスタックで保持し、
+        // 現在テキストバッファに積もうとしている文字列が属する直近 class を
+        // flushText 時に TextRun.cssClass として渡す。
+        // 複数 class が並んだ場合は空白区切りで連結して保持する (lowercase)。
+        // VerticalLayoutEngine 側はこの文字列を whitespace split して
+        // EpubBook.textOrientationClasses と照合する。
+        val classStack = ArrayDeque<String>()
+
         fun flushHeadingText() {
             if (headingBuffer.isEmpty()) return
             val t = sanitizeExtractedText(headingBuffer.toString())
@@ -103,10 +112,15 @@ class ContentExtractor {
             headingBuffer.setLength(0)
         }
 
+        fun currentCssClass(): String =
+            classStack.lastOrNull() ?: ""
+
         fun flushText() {
             if (textBuffer.isEmpty()) return
             val t = sanitizeExtractedText(textBuffer.toString())
-            if (t.isNotBlank()) nodes.add(ContentNode.TextRun(t))
+            if (t.isNotBlank()) {
+                nodes.add(ContentNode.TextRun(t, currentCssClass()))
+            }
             textBuffer.clear()
         }
 
@@ -140,6 +154,14 @@ class ContentExtractor {
                             flushText()
                             nodes.add(ContentNode.Anchor(elemId))
                         }
+                        // class 属性を全要素で記録。text-orientation の伝播に使うため、
+                        // 直近祖先 class を TextRun.cssClass に渡す。
+                        // (空 class も push して深さを要素ツリーと一致させることで
+                        //  END_TAG 側の pop と 1:1 に対応させる)
+                        val elemClass = if (skipDepth == 0) {
+                            (parser.getAttributeValue(null, "class") ?: "").trim().lowercase()
+                        } else ""
+                        classStack.addLast(elemClass)
                         when (name) {
                             "script", "style", "head" -> skipDepth++
                             "ruby" -> {
@@ -297,6 +319,9 @@ class ContentExtractor {
                     }
                     XmlPullParser.END_TAG -> {
                         val name = parser.name?.lowercase() ?: ""
+                        // classStack は START_TAG で全要素 push しているので、
+                        // END_TAG でも無条件で 1 つ pop して深さを一致させる。
+                        if (classStack.isNotEmpty()) classStack.removeLast()
                         when (name) {
                             "script", "style", "head" -> if (skipDepth > 0) skipDepth--
                             "ruby" -> {

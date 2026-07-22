@@ -2,6 +2,7 @@ package com.jpnepub.reader.vrender
 
 import android.graphics.Paint
 import android.graphics.RectF
+import com.jpnepub.reader.epub.TextOrientation
 
 /**
  * 縦書き組版エンジン。
@@ -77,6 +78,14 @@ class VerticalLayoutEngine(
      * null を返した場合は判定不能として全面ページ扱いとする。
      */
     private val imageSizeResolver: (String) -> Pair<Int, Int>? = { null },
+    /**
+     * CSS class -> text-orientation policy (EpubBook.textOrientationClasses を渡す)。
+     *
+     * TextRun.cssClass に含まれる class 名のいずれかが SIDEWAYS/UPRIGHT を
+     * 持っていれば、該当文字は回転しない（フォントが既に横向き/正立グリフを
+     * 返すため、これ以上回すと二重回転になる）。
+     */
+    private val textOrientationClasses: Map<String, TextOrientation> = emptyMap(),
 ) {
 
     fun layout(content: List<ContentNode>): LayoutResult {
@@ -161,6 +170,7 @@ class VerticalLayoutEngine(
             when (node) {
                 is ContentNode.TextRun -> {
                     val chars = node.text
+                    val textCssClass = node.cssClass
                     var firstChar = pendingParaIndent
                     pendingParaIndent = false
                     for (chIdx in chars.indices) {
@@ -184,7 +194,7 @@ class VerticalLayoutEngine(
                         if (rowY + fm.descent > bottomEdge) {
                             startNewColumn()
                         }
-                        val rotated = needsRotation(ch)
+                        val rotated = needsRotation(ch, textCssClass)
                         val cx = currentColumnCenterX()
                         resolvePendingAnchors()
                         currentGlyphs.add(
@@ -209,6 +219,13 @@ class VerticalLayoutEngine(
                         pendingParaIndent = false
                     }
                     val baseStartY = rowY
+                    // ルビノードには現在 cssClass を伝播していない（Ruby には
+                    // cssClass フィールドが無い）。本リーダーでは rt/rp を捨てて
+                    // base のみを表示する方針のため、base 側の回転判定は TextRun
+                    // と同等に扱う。base 文字は親 class を継承していることが多い
+                    // ため、直前の TextRun と同様に DEFAULT 扱いでフォールバック
+                    // する（side: sideways class 内のルビは稀）。
+                    val baseCssClass = ""
                     // 基字を置く (必要なら途中でカラム折返し)
                     for (raw in base) {
                         val ch = normalizeForVertical(raw)
@@ -222,7 +239,7 @@ class VerticalLayoutEngine(
                                 text = ch.toString(),
                                 x = cx,
                                 y = rowY,
-                                rotated = needsRotation(ch),
+                                rotated = needsRotation(ch, baseCssClass),
                                 isRuby = false,
                             )
                         )
@@ -434,7 +451,10 @@ class VerticalLayoutEngine(
                         if (rowY + scaledDescent > bottomEdge) {
                             startNewColumn()
                         }
-                        val rotated = needsRotation(ch)
+                        // HeadingPart には cssClass を載せていないため、見出し内の
+                        // 文字は DEFAULT 扱いでフォールバックする。見出し内で
+                        // sideways class が使われることは稀。
+                        val rotated = needsRotation(ch, "")
                         val cx = currentColumnCenterX()
                         resolvePendingAnchors()
                         currentGlyphs.add(
@@ -594,8 +614,31 @@ class VerticalLayoutEngine(
      *     「横並び前提のグリフだが縦書きでは縦並びにすべき約物」 → 回転
      *     (Noto Serif CJK JP 等のフォントに vert 置換が用意されていない
      *      ことがあり、フォント任せでは横のまま描画されるため明示指定)
+     *
+     * [cssClass] は該当文字を包む直近の class (空白区切り複数可, lowercase)。
+     * この文字列中のいずれかの class が [textOrientationClasses] で
+     * SIDEWAYS / UPRIGHT を持つ場合、CSS が既に向きを指示しているため
+     * **Canvas 回転しない**。これにより:
+     *   - 素の vertical-rl (Camp A):
+     *     静的リストで Canvas 90° 回転。描画時は vert を外す
+     *     （VerticalEpubView.drawGlyphCore）→ vert+Canvas 二重回転を回避
+     *   - 明示 text-orientation: sideways/upright (Camp B):
+     *     CSS に従い Canvas 回転しない → CSS 向き + Canvas の二重を回避
+     * を同じ書籍内・同じ文字コードで切り替えられる。
      */
-    private fun needsRotation(ch: Char): Boolean {
+    private fun needsRotation(ch: Char, cssClass: String): Boolean {
+        // CSS class による上書きがあればそちらを優先する。
+        if (cssClass.isNotEmpty() && textOrientationClasses.isNotEmpty()) {
+            // class="sideways-run" のような単独 class も、class="foo bar" の
+            // 複数 class も同列に扱うため whitespace で分割して照合する。
+            val tokens = cssClass.split(Regex("\\s+")).filter { it.isNotEmpty() }
+            for (token in tokens) {
+                when (textOrientationClasses[token]) {
+                    TextOrientation.SIDEWAYS, TextOrientation.UPRIGHT -> return false
+                    else -> Unit
+                }
+            }
+        }
         val code = ch.code
         // ASCII (スペースは回転不要)
         if (code in 0x21..0x7E) return true

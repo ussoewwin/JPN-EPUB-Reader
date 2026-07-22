@@ -25,7 +25,39 @@ data class EpubBook(
      * looked up in [resources]. Empty for text EPUBs.
      */
     val mangaPages: List<String> = emptyList(),
+    /**
+     * CSS class -> text-orientation policy map, collected from every
+     * stylesheet in the EPUB at parse time.
+     *
+     * Why this exists: commercial vertical-fiction EPUBs split into
+     * two camps for the same dash/tilde/ellipsis characters.
+     *   - Plain `writing-mode: vertical-rl`: the EPUB ships U+2015 /
+     *     U+2500 / U+2026 / U+FF5E expecting them to be laid out
+     *     vertically by the renderer, so the native engine must rotate
+     *     them itself (and must clear OpenType `vert` while doing so).
+     *   - Explicit `text-orientation: sideways` / `upright` on a wrapper
+     *     class: the stylesheet declares "this run is sideways/upright",
+     *     so an extra Canvas rotation would double-rotate the glyph and
+     *     make a wavy dash face the wrong way.
+     *
+     * Looked up by [com.jpnepub.reader.vrender.VerticalLayoutEngine]
+     * via [com.jpnepub.reader.vrender.ContentNode.TextRun.cssClass].
+     */
+    val textOrientationClasses: Map<String, TextOrientation> = emptyMap(),
 )
+
+/**
+ * CSS `text-orientation` policy for a given class.
+ *
+ * - [DEFAULT]: no `text-orientation` declared. The renderer applies its
+ *   own per-codepoint rotation rules (see `VerticalLayoutEngine.needsRotation`).
+ * - [SIDEWAYS]: `text-orientation: sideways` (or `-webkit-text-orientation`).
+ *   The font already lays the glyph horizontally; the renderer must NOT
+ *   rotate it again.
+ * - [UPRIGHT]: `text-orientation: upright`. The glyph is forced upright
+ *   regardless of codepoint; the renderer must NOT rotate.
+ */
+enum class TextOrientation { DEFAULT, SIDEWAYS, UPRIGHT }
 
 data class SpineItem(
     val id: String,
@@ -229,6 +261,8 @@ class EpubParser(private val context: Context) {
             parseToc(manifestItems, opfDir, resources, spine)
         }
 
+        val textOrientationClasses = collectTextOrientationClasses(resources)
+
         return EpubBook(
             title = title.ifEmpty { "無題" },
             author = author,
@@ -239,6 +273,7 @@ class EpubParser(private val context: Context) {
             isVertical = isVertical,
             isManga = isManga,
             mangaPages = mangaPages,
+            textOrientationClasses = textOrientationClasses,
         )
     }
 
@@ -262,6 +297,89 @@ class EpubParser(private val context: Context) {
             }
         }
         return false
+    }
+
+    /**
+     * 全 CSS ファイルを走査し、`text-orientation: sideways` / `upright`
+     * を指定している class セレクタを集める。
+     *
+     * 対象構文（ベンダプレフィックス込み）:
+     *   .foo { text-orientation: sideways; }
+     *   .foo { -webkit-text-orientation: sideways; }
+     *   .foo, .bar { -epub-text-orientation: upright; }
+     *
+     * 同一 class に複数の異なる orientation が指定された場合は、
+     * 後勝ちではなく「より具体的な指定」(DEFAULT 以外) を優先し、
+     * sideways と upright が両方現れた場合は sideways を優先する
+     * （商業 EPUB で実際に衝突が起きた場合、横向き指定の方が
+     *   出版者の明示意图として強いことが多いため）。
+     *
+     * 戻り値のキーは class 名 (lowercase)。値は [TextOrientation]。
+     * DEFAULT の class は結果マップに含めない（呼び出し側は
+     * `map[name] ?: DEFAULT` で取得する）。
+     */
+    private fun collectTextOrientationClasses(
+        resources: Map<String, ByteArray>,
+    ): Map<String, TextOrientation> {
+        val result = HashMap<String, TextOrientation>()
+
+        // 1 つの宣言ブロックから class 名と orientation を抽出する正規表現。
+        // セレクタ部 (カンマ区切り可) と ブロック本体を緩く捕捉する。
+        // CssWhitespace と改行に寛容。
+        val blockRe = Regex(
+            """([^{}]*?)\{([^{}]*)\}""",
+            RegexOption.DOT_MATCHES_ALL,
+        )
+        // セレクタから class 名を取り出す。`.class-1em30` 等のハイフン/数字含む。
+        // `<font size="+1">` 等のタグセレクタは無視。
+        val classSelRe = Regex("""\.([A-Za-z][A-Za-z0-9_\-]*)""")
+        // text-orientation 値。ベンダプレフィックス付きを許す。
+        val orientationRe = Regex(
+            """(?:-webkit-|-epub-)?text-orientation\s*:\s*([a-z]+)""",
+            RegexOption.IGNORE_CASE,
+        )
+
+        for ((path, data) in resources) {
+            if (!path.endsWith(".css", ignoreCase = true)) continue
+            val css = try {
+                decodeWithDetection(data)
+            } catch (_: Exception) {
+                continue
+            }
+            for (blockMatch in blockRe.findAll(css)) {
+                val selectorPart = blockMatch.groupValues[1]
+                val bodyPart = blockMatch.groupValues[2]
+                val orientationMatch = orientationRe.find(bodyPart) ?: continue
+                val value = orientationMatch.groupValues[1].lowercase()
+                val orientation = when (value) {
+                    "sideways", "sideways-right", "sideways-left" -> TextOrientation.SIDEWAYS
+                    "upright" -> TextOrientation.UPRIGHT
+                    // `mixed`, `use-glyph-orientation`, `auto`, `initial` 等: DEFAULT
+                    else -> continue
+                }
+
+                val classes = classSelRe.findAll(selectorPart)
+                    .map { it.groupValues[1].lowercase() }
+                    .toList()
+                if (classes.isEmpty()) continue
+
+                for (cls in classes) {
+                    val existing = result[cls]
+                    val merged = when (existing) {
+                        null -> orientation
+                        TextOrientation.DEFAULT -> orientation
+                        // 既に SIDEWAYS/UPRIGHT が入っている場合:
+                        //  sideways の方が出版者意図として強いことが多いので優先。
+                        TextOrientation.SIDEWAYS -> TextOrientation.SIDEWAYS
+                        TextOrientation.UPRIGHT ->
+                            if (orientation == TextOrientation.SIDEWAYS) TextOrientation.SIDEWAYS
+                            else TextOrientation.UPRIGHT
+                    }
+                    result[cls] = merged
+                }
+            }
+        }
+        return result
     }
 
     /**

@@ -360,6 +360,7 @@ class ReaderActivity : AppCompatActivity() {
                 imageResolver = { path -> b.resources[path] },
                 startFromEnd = startFromEnd,
                 targetAnchorId = anchorId,
+                textOrientationClasses = b.textOrientationClasses,
             )
             binding.progressBar.visibility = View.GONE
         }

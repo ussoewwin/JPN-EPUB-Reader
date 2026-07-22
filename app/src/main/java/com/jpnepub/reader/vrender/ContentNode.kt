@@ -8,8 +8,18 @@ package com.jpnepub.reader.vrender
  * 事前計算し、VerticalEpubView が Canvas に描画する。
  */
 sealed class ContentNode {
-    /** 通常の地の文。連続した文字列。 */
-    data class TextRun(val text: String) : ContentNode()
+    /**
+     * 通常の地の文。連続した文字列。
+     *
+     * [cssClass] は、このランを包含する直近の class 名（空白区切り複数可、lowercase）。
+     * 親要素に class が無い場合は空文字。
+     * なぜ載せるか: 商業 EPUB には `text-orientation: sideways` を指定した
+     * class で `―` `─` `…` `〜` 等の約物を包むものがあり、その場合フォント側で
+     * 既に横向きグリフが選ばれるため、本エンジンでの追加回転は二重回転になる。
+     * VerticalLayoutEngine はこの class を見て、コードポイント単位の回転可否を
+     * 決定する。
+     */
+    data class TextRun(val text: String, val cssClass: String = "") : ContentNode()
 
     /** ルビ: base の文字列に対し、ruby の文字列を振る。 */
     data class Ruby(val base: String, val ruby: String) : ContentNode()

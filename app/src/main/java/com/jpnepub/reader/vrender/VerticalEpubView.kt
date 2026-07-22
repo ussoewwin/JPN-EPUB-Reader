@@ -99,6 +99,11 @@ class VerticalEpubView @JvmOverloads constructor(
     private var pendingAnchorId: String? = null
     // 画像ピクセル寸法キャッシュ。外字(gaiji)判定でレイアウト時に頻繁に問い合わせが入るため。
     private val imageSizeCache = HashMap<String, Pair<Int, Int>?>()
+    // CSS から抽出した class -> text-orientation マップ。
+    // EpubBook.textOrientationClasses を ReaderActivity から受け取る。
+    // 空 (= text-orientation 指定なしの書籍) のときは、needsRotation は
+    // コードポイント単位の静的ルールにフォールバックする。
+    private var textOrientationClasses: Map<String, com.jpnepub.reader.epub.TextOrientation> = emptyMap()
 
     private fun resolveImageSize(src: String): Pair<Int, Int>? {
         imageSizeCache[src]?.let { return it }
@@ -185,9 +190,11 @@ class VerticalEpubView @JvmOverloads constructor(
         imageResolver: (String) -> ByteArray?,
         startFromEnd: Boolean = false,
         targetAnchorId: String? = null,
+        textOrientationClasses: Map<String, com.jpnepub.reader.epub.TextOrientation> = emptyMap(),
     ) {
         this.content = content
         this.imageResolver = imageResolver
+        this.textOrientationClasses = textOrientationClasses
         this.pendingAnchorId = targetAnchorId?.takeIf { it.isNotEmpty() }
         this.pendingStartFromEndInternal = startFromEnd && pendingAnchorId == null
         imageSizeCache.clear()
@@ -223,6 +230,7 @@ class VerticalEpubView @JvmOverloads constructor(
             paddingBottom = paddingV,
             lineHeightRatio = lineHeightRatio,
             imageSizeResolver = { src -> resolveImageSize(src) },
+            textOrientationClasses = textOrientationClasses,
         )
         val result = engine.layout(content)
         pages = result.pages
@@ -379,15 +387,28 @@ class VerticalEpubView @JvmOverloads constructor(
             // そこで、glyph の実際のインクバウンディングボックスを取り、その中心を回転軸にした
             // 上で、インク中心がカラム中央 (em-box 垂直中心) に来るように追加の縦シフトを当てる。
             // これで Latin の A も三点リーダ … も同じ論理で正しくカラム中央に乗る。
-            paint.getTextBounds(g.text, 0, g.text.length, tmpInkBounds)
-            val inkCenterY = g.y + (tmpInkBounds.top + tmpInkBounds.bottom) / 2f
-            val fm = paint.fontMetrics
-            val emCenterY = g.y + (fm.ascent + fm.descent) / 2f
-            canvas.save()
-            canvas.translate(0f, emCenterY - inkCenterY)
-            canvas.rotate(90f, g.x, inkCenterY)
-            canvas.drawText(g.text, g.x, g.y, paint)
-            canvas.restore()
+            //
+            // 重要: paint には常時 'vert' 等の縦書き OpenType が載っている。
+            // ～ ― ─ … 等は vert 置換で既に縦向きグリフになるフォントが多く、
+            // その上から Canvas 90° を重ねると二重回転で再びヨコ向きに見える
+            // （素の vertical-rl 商業 EPUB の波線・ダッシュが典型）。
+            // Canvas 回転する文字では vert 系フィーチャを一時解除し、
+            // 素の横書きグリフを 90° して縦向きにする。
+            val savedFeatures = paint.fontFeatureSettings
+            try {
+                try { paint.fontFeatureSettings = null } catch (_: Throwable) { }
+                paint.getTextBounds(g.text, 0, g.text.length, tmpInkBounds)
+                val inkCenterY = g.y + (tmpInkBounds.top + tmpInkBounds.bottom) / 2f
+                val fm = paint.fontMetrics
+                val emCenterY = g.y + (fm.ascent + fm.descent) / 2f
+                canvas.save()
+                canvas.translate(0f, emCenterY - inkCenterY)
+                canvas.rotate(90f, g.x, inkCenterY)
+                canvas.drawText(g.text, g.x, g.y, paint)
+                canvas.restore()
+            } finally {
+                try { paint.fontFeatureSettings = savedFeatures } catch (_: Throwable) { }
+            }
         } else {
             val yShift = bracketYShift(g.text, paint)
             canvas.drawText(g.text, g.x, g.y + yShift, paint)
