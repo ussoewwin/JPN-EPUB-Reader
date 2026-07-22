@@ -4,6 +4,21 @@ All notable changes to JPN-EPUB-Reader are documented in this file.
 The project follows a loose `MAJOR.MINOR` numbering scheme with no
 semantic-version guarantees yet.
 
+## v1.18
+
+### ImageRoleClassifier — suffix-less `class_s*` with digit (e.g. `class_s9GY`)
+
+- **Symptom:** In some vertical-fiction EPUBs, publisher token images such as `class_s9GY` (128×128, CSS `width/height: 1em`, often inside `<ruby><rb>`) rendered as large centered block illustrations instead of inline 1em glyphs. Sibling volumes that used `class_s3T` for the same pattern were fine.
+- **Root cause:** Explicit gaiji class matching was limited to `class_s3*` and `class_s2k*`. Other suffix-less stems with a digit (e.g. `class_s9GY`) fell through to the 128px dimension penalty (`addGaiji(-120)`), so the role resolved to HALFPAGE/FULLPAGE.
+- **Fix:** Replaced the narrow `class_s3*` / `class_s2k*` regexes with one rule: suffix-less `class_s` + alphanumeric stem that contains at least one digit (`^class_s(?=.*\d)[a-z0-9]+$`). Hyphen-suffixed illustration classes (`class_s2A3-1`) and digit-free full-bleed classes (`class_sH`) stay outside that match.
+
+### Files touched
+
+```
+app/src/main/java/com/jpnepub/reader/vrender/ImageRoleClassifier.kt
+md/image_role_classifier_class_s_gaiji_digit_stem_fix.md
+```
+
 ## v1.17
 
 ### Vertical typesetter — wavy dash / tilde double-rotation in tategaki
