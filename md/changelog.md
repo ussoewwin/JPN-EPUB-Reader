@@ -4,6 +4,32 @@ All notable changes to JPN-EPUB-Reader are documented in this file.
 The project follows a loose `MAJOR.MINOR` numbering scheme with no
 semantic-version guarantees yet.
 
+## v1.17
+
+### Vertical typesetter — wavy dash / tilde double-rotation in tategaki
+
+- **Symptom:** In some commercial vertical-fiction EPUBs, full-width wavy dash / tilde glyphs (e.g. U+FF5E / U+301C) appeared oriented **horizontally** inside vertical columns, as if the dash ran across the line instead of down it.
+- **Root cause (Camp A):** For plain `writing-mode: vertical-rl` runs, OpenType `'vert'` already verticalizes those glyphs, and the Canvas path also rotated them 90°. The two rotations cancelled, so the ink looked horizontal again.
+- **Root cause (Camp B):** Classes with CSS `text-orientation: sideways` / `upright` must **not** get an extra Canvas rotate (that would double-rotate). Hard-coding publisher/book lists is forbidden; orientation must come from CSS class scan.
+- **Fix:**
+  - `EpubParser` collects CSS classes that set `text-orientation: sideways` / `upright` into `EpubBook.textOrientationClasses`.
+  - `ContentExtractor` attaches the nearest element `class` onto each `TextRun`.
+  - `VerticalLayoutEngine.needsRotation(ch, cssClass)` skips Canvas rotate for SIDEWAYS/UPRIGHT classes; otherwise uses the static codepoint set for dashes/tildes/etc.
+  - `VerticalEpubView.drawGlyphCore`: when Canvas-rotating, temporarily clears `fontFeatureSettings` so `'vert'` does not also verticalize the same glyph (Camp A).
+
+### Files touched
+
+```
+app/src/main/java/com/jpnepub/reader/epub/EpubParser.kt
+app/src/main/java/com/jpnepub/reader/ui/ReaderActivity.kt
+app/src/main/java/com/jpnepub/reader/vrender/ContentExtractor.kt
+app/src/main/java/com/jpnepub/reader/vrender/ContentNode.kt
+app/src/main/java/com/jpnepub/reader/vrender/VerticalEpubView.kt
+app/src/main/java/com/jpnepub/reader/vrender/VerticalLayoutEngine.kt
+md/vertical_wavy_dash_double_rotation_fix.md
+.gitignore
+```
+
 ## v1.16
 
 ### ImageRoleClassifier — `class_s2K*` inline gaiji
