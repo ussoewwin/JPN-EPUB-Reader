@@ -181,6 +181,7 @@ class EpubParser(private val context: Context) {
         var author = ""
         var language = ""
         val manifestItems = mutableMapOf<String, Pair<String, String>>() // id -> (href, mediaType)
+        var navItemHref: String? = null
         val spineIds = mutableListOf<String>()
         var pageProgressionDirection = ""
         var inMetadata = false
@@ -206,8 +207,14 @@ class EpubParser(private val context: Context) {
                             val id = parser.getAttributeValue(null, "id") ?: ""
                             val href = parser.getAttributeValue(null, "href") ?: ""
                             val mediaType = parser.getAttributeValue(null, "media-type") ?: ""
+                            val properties = parser.getAttributeValue(null, "properties") ?: ""
                             if (id.isNotEmpty()) {
                                 manifestItems[id] = Pair(href, mediaType)
+                                if (navItemHref == null &&
+                                    properties.split(Regex("\\s+")).any { it == "nav" }
+                                ) {
+                                    navItemHref = href
+                                }
                             }
                         }
                         "itemref" -> {
@@ -256,9 +263,9 @@ class EpubParser(private val context: Context) {
 
         val toc = if (isManga) {
             // For manga, use only the NCX/nav TOC as-is (no subheading scan)
-            parseToc(manifestItems, opfDir, resources, spine)
+            parseToc(manifestItems, navItemHref, opfDir, resources, spine)
         } else {
-            parseToc(manifestItems, opfDir, resources, spine)
+            parseToc(manifestItems, navItemHref, opfDir, resources, spine)
         }
 
         val textOrientationClasses = collectTextOrientationClasses(resources)
@@ -498,12 +505,42 @@ class EpubParser(private val context: Context) {
 
     private fun parseToc(
         manifestItems: Map<String, Pair<String, String>>,
+        navItemHref: String?,
         opfDir: String,
         resources: Map<String, ByteArray>,
         spine: List<SpineItem>,
     ): List<TocEntry> {
         val baseEntries: List<TocEntry> = run {
-            // Try EPUB3 nav first
+            // 1. EPUB3 仕様通り、OPF manifest で properties="nav" が明示された
+            //    Navigation Document を最優先で使う。
+            //    EPUB2 書籍の本文中に `<nav epub:type="toc">` を持つ目次ページが
+            //    混在しているケース (リンク先が 1 つずれている壊れた本文目次等) を
+            //    誤って優先しないため、manifest 宣言を必ず確認する。
+            if (navItemHref != null) {
+                val fullPath = resolveHref(opfDir, navItemHref)
+                val data = resources[fullPath]
+                if (data != null) {
+                    val text = decodeWithDetection(data)
+                    if (text.contains("<nav")) {
+                        val navEntries = parseNavToc(text, fullPath)
+                        if (navEntries.isNotEmpty()) return@run navEntries
+                    }
+                }
+            }
+            // 2. EPUB2 NCX (toc.ncx)
+            val ncxEntry = manifestItems.entries.find {
+                it.value.second == "application/x-dtbncx+xml"
+            }
+            if (ncxEntry != null) {
+                val fullPath = resolveHref(opfDir, ncxEntry.value.first)
+                val data = resources[fullPath]
+                if (data != null) {
+                    val ncxEntries = parseNcxToc(data)
+                    if (ncxEntries.isNotEmpty()) return@run ncxEntries
+                }
+            }
+            // 3. 最終フォールバック: properties="nav" も NCX も無い EPUB のみ
+            //    XHTML 内の `<nav epub:type="toc">` を走査する。
             for ((_, pair) in manifestItems) {
                 val (href, mediaType) = pair
                 if (mediaType == "application/xhtml+xml") {
@@ -511,18 +548,10 @@ class EpubParser(private val context: Context) {
                     val data = resources[fullPath] ?: continue
                     val text = decodeWithDetection(data)
                     if (text.contains("<nav") && text.contains("epub:type=\"toc\"")) {
-                        return@run parseNavToc(text, fullPath)
+                        val navEntries = parseNavToc(text, fullPath)
+                        if (navEntries.isNotEmpty()) return@run navEntries
                     }
                 }
-            }
-            // Fall back to EPUB2 NCX
-            val ncxEntry = manifestItems.entries.find {
-                it.value.second == "application/x-dtbncx+xml"
-            }
-            if (ncxEntry != null) {
-                val fullPath = resolveHref(opfDir, ncxEntry.value.first)
-                val data = resources[fullPath]
-                if (data != null) return@run parseNcxToc(data)
             }
             emptyList()
         }
@@ -554,24 +583,34 @@ class EpubParser(private val context: Context) {
         opfDir: String,
         resources: Map<String, ByteArray>
     ): TocEntry {
-        val hasFragment = entry.href.contains('#')
-        if (hasFragment && entry.title.isNotBlank()) {
-            return entry
+        val enrichedChildren = if (entry.children.isNotEmpty()) {
+            entry.children.map { enrichTocEntryWithBodyHeading(it, opfDir, resources) }
+        } else {
+            emptyList()
         }
-        val hrefNoFrag = entry.href.substringBefore('#')
-        if (hrefNoFrag.isEmpty()) return entry
+        val baseEntry = if (entry.children.isNotEmpty()) {
+            entry.copy(children = enrichedChildren)
+        } else {
+            entry
+        }
+        val hasFragment = baseEntry.href.contains('#')
+        if (hasFragment && baseEntry.title.isNotBlank()) {
+            return baseEntry
+        }
+        val hrefNoFrag = baseEntry.href.substringBefore('#')
+        if (hrefNoFrag.isEmpty()) return baseEntry
         // hrefNoFrag は parseNavToc 内で resolveHref 済み (basePath基準)
         // または NCX 内では opf 基準の相対。両方を試す。
         val candidatePaths = listOf(
             normalizePath(hrefNoFrag),
             resolveHref(opfDir, hrefNoFrag),
         )
-        val data = candidatePaths.asSequence().mapNotNull { resources[it] }.firstOrNull() ?: return entry
+        val data = candidatePaths.asSequence().mapNotNull { resources[it] }.firstOrNull() ?: return baseEntry
         val xhtml = decodeWithDetection(data)
         val chapterDir = (candidatePaths.firstOrNull { resources.containsKey(it) } ?: hrefNoFrag)
             .substringBeforeLast('/', "")
-        val parts = extractFirstHeadingParts(xhtml, chapterDir) ?: return entry
-        if (parts.isEmpty()) return entry
+        val parts = extractFirstHeadingParts(xhtml, chapterDir) ?: return baseEntry
+        if (parts.isEmpty()) return baseEntry
         // テキストだけを連結して plain title も差し替える (画像箇所は alt や空で詰める)。
         val plainTitle = buildString {
             for (p in parts) {
@@ -580,8 +619,8 @@ class EpubParser(private val context: Context) {
                     is TitlePart.Image -> { /* 画像は plain には出さない */ }
                 }
             }
-        }.trim().ifEmpty { entry.title }
-        return entry.copy(title = plainTitle, titleParts = parts)
+        }.trim().ifEmpty { baseEntry.title }
+        return baseEntry.copy(title = plainTitle, titleParts = parts)
     }
 
     /**
@@ -755,6 +794,12 @@ class EpubParser(private val context: Context) {
         val result = mutableListOf<TocEntry>()
         for (i in entries.indices) {
             val entry = entries[i]
+            // NCX/nav 側で既に階層化された children を持つエントリは
+            // 明示的な目次構造をそのまま尊重し、ヒューリスティック走査で上書きしない。
+            if (entry.children.isNotEmpty()) {
+                result.add(entry)
+                continue
+            }
             val nextEntry = entries.getOrNull(i + 1)
             val startIdx = matchSpineIdx(entry.href)
             // 走査範囲の上限 endIdx は以下で決める:
@@ -844,8 +889,10 @@ class EpubParser(private val context: Context) {
                         )
                     )
 
-                    // 親の href に fragId が無い場合の補正候補 (最初の子の fragId)
-                    if (bestFragId.isEmpty() && sub.fragId.isNotEmpty()) {
+                    // 親の href に fragId が無い場合の補正候補 (同一ファイル内の最初の子の fragId)
+                    if (idx == startIdx && sub.resolvedHref == null &&
+                        bestFragId.isEmpty() && sub.fragId.isNotEmpty()
+                    ) {
                         bestFragId = sub.fragId
                     }
                 }
@@ -1247,42 +1294,64 @@ class EpubParser(private val context: Context) {
         return stripped
     }
 
+    private class NavPointBuilder {
+        val titleBuf = StringBuilder()
+        var href: String = ""
+        val children = mutableListOf<TocEntry>()
+    }
+
     private fun parseNcxToc(data: ByteArray): List<TocEntry> {
         val entries = mutableListOf<TocEntry>()
         val xml = decodeWithDetection(data)
         val parser = newParser()
         parser.setInput(StringReader(xml))
 
-        var inNavPoint = false
-        var currentTitle = ""
-        var currentHref = ""
+        // 入れ子になった <navPoint> の親子階層を正しく保持するためスタックで管理する。
+        val stack = ArrayDeque<NavPointBuilder>()
         var inText = false
 
         while (parser.next() != XmlPullParser.END_DOCUMENT) {
             when (parser.eventType) {
                 XmlPullParser.START_TAG -> {
                     when (parser.name) {
-                        "navPoint" -> inNavPoint = true
-                        "text" -> if (inNavPoint) inText = true
-                        "content" -> if (inNavPoint) {
-                            currentHref = parser.getAttributeValue(null, "src") ?: ""
+                        "navPoint" -> stack.addLast(NavPointBuilder())
+                        "text" -> if (stack.isNotEmpty()) inText = true
+                        "content" -> if (stack.isNotEmpty()) {
+                            stack.last().href = parser.getAttributeValue(null, "src") ?: ""
                         }
                     }
                 }
                 XmlPullParser.TEXT -> {
-                    if (inText) currentTitle = parser.text ?: ""
+                    if (inText && stack.isNotEmpty()) {
+                        stack.last().titleBuf.append(parser.text ?: "")
+                    }
                 }
                 XmlPullParser.END_TAG -> {
                     when (parser.name) {
                         "text" -> inText = false
                         "navPoint" -> {
-                            val cleaned = sanitizeTocTitle(currentTitle)
+                            if (stack.isEmpty()) continue
+                            val builder = stack.removeLast()
+                            val cleaned = sanitizeTocTitle(builder.titleBuf.toString())
                             if (cleaned.isNotEmpty()) {
-                                entries.add(TocEntry(cleaned, currentHref))
+                                val entry = TocEntry(
+                                    title = cleaned,
+                                    href = builder.href,
+                                    children = builder.children.toList(),
+                                )
+                                if (stack.isNotEmpty()) {
+                                    stack.last().children.add(entry)
+                                } else {
+                                    entries.add(entry)
+                                }
+                            } else if (builder.children.isNotEmpty()) {
+                                // 親ラベルが空でも子エントリは落とさず昇格させる
+                                if (stack.isNotEmpty()) {
+                                    stack.last().children.addAll(builder.children)
+                                } else {
+                                    entries.addAll(builder.children)
+                                }
                             }
-                            currentTitle = ""
-                            currentHref = ""
-                            inNavPoint = false
                         }
                     }
                 }
