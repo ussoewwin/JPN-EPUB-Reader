@@ -4,6 +4,26 @@ All notable changes to JPN-EPUB-Reader are documented in this file.
 The project follows a loose `MAJOR.MINOR` numbering scheme with no
 semantic-version guarantees yet.
 
+## v1.19
+
+### EpubParser — prioritize OPF `properties="nav"` over NCX and preserve nested `navPoint` hierarchy
+
+- **Symptom:** In some EPUB 2.0 books, opening the table of contents and tapping any entry jumped to the preceding section (off by one link), while sibling volumes worked properly.
+- **Root cause:**
+  1. `parseToc` scanned all XHTML spine items for `<nav epub:type="toc">` without checking whether the OPF manifest declared `properties="nav"`. In EPUB 2.0 books where an in-book TOC page happened to use `<nav epub:type="toc">` with off-by-one links, that broken page overrode the accurate `toc.ncx`.
+  2. `parseNcxToc` tracked only a single flat `inNavPoint` state, dropping parent entries when `<navPoint>` elements were nested.
+- **Fix:**
+  - `parseOpf`: Detect the EPUB 3 Navigation Document (`properties` containing `nav`) from the OPF manifest.
+  - `parseToc`: Prioritize TOC sources in spec order: (1) OPF `properties="nav"`, (2) EPUB 2 NCX (`application/x-dtbncx+xml`), and (3) fallback scan of `<nav epub:type="toc">` only when neither is present.
+  - `parseNcxToc`: Rewrote using a stack so nested `<navPoint>` parent/child hierarchies are preserved intact.
+  - `enrichTocEntryWithBodyHeading` / `attachSubheadingChildren`: Recursively preserve existing child hierarchies instead of overwriting them.
+
+### Files touched
+
+```
+app/src/main/java/com/jpnepub/reader/epub/EpubParser.kt
+```
+
 ## v1.18
 
 ### ImageRoleClassifier — suffix-less `class_s*` with digit (e.g. `class_s9GY`)
