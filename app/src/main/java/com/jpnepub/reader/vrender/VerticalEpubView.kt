@@ -12,6 +12,7 @@ import android.os.LocaleList
 import android.net.Uri
 import android.util.AttributeSet
 import android.view.View
+import kotlin.math.roundToInt
 import java.util.Locale
 
 /**
@@ -184,19 +185,22 @@ class VerticalEpubView @JvmOverloads constructor(
     // 決定は最初に pages が組み上がった relayout で行う。view 幅が 0 の状態で
     // setChapter された場合 (onSizeChanged 前) でも後から正しく飛ぶようにする。
     private var pendingStartFromEndInternal: Boolean = false
+    private var pendingTargetPageFraction: Float? = null
 
     fun setChapter(
         content: List<ContentNode>,
         imageResolver: (String) -> ByteArray?,
         startFromEnd: Boolean = false,
         targetAnchorId: String? = null,
+        targetPageFraction: Float? = null,
         textOrientationClasses: Map<String, com.jpnepub.reader.epub.TextOrientation> = emptyMap(),
     ) {
         this.content = content
         this.imageResolver = imageResolver
         this.textOrientationClasses = textOrientationClasses
         this.pendingAnchorId = targetAnchorId?.takeIf { it.isNotEmpty() }
-        this.pendingStartFromEndInternal = startFromEnd && pendingAnchorId == null
+        this.pendingTargetPageFraction = if (pendingAnchorId == null) targetPageFraction else null
+        this.pendingStartFromEndInternal = startFromEnd && pendingAnchorId == null && pendingTargetPageFraction == null
         imageSizeCache.clear()
         // 一旦 0 に戻す (relayout がページを組み終えた時点で pending が消化されて上書きされる)
         currentPage = 0
@@ -235,19 +239,28 @@ class VerticalEpubView @JvmOverloads constructor(
         val result = engine.layout(content)
         pages = result.pages
         anchorPages = result.anchors
-        // 保留中の初期ジャンプを消化する (setChapter 経由で受け渡された anchorId or startFromEnd)
+        // 保留中の初期ジャンプを消化する (setChapter 経由で受け渡された anchorId / fraction / startFromEnd)
         val anchorIdSnapshot = pendingAnchorId
+        val fracSnapshot = pendingTargetPageFraction
         if (anchorIdSnapshot != null && pages.isNotEmpty()) {
             val p = lookupAnchorPage(anchorIdSnapshot)
             if (p != null) {
                 currentPage = p.coerceIn(0, pages.size - 1)
                 pendingAnchorId = null
+                pendingTargetPageFraction = null
                 pendingStartFromEndInternal = false
             } else {
                 // 見つからなかった。無限に保留し続けるのは危険なので 1 回きりで諦める。
                 pendingAnchorId = null
+                pendingTargetPageFraction = null
                 currentPage = 0
             }
+        } else if (fracSnapshot != null && pages.isNotEmpty()) {
+            currentPage = (fracSnapshot.coerceIn(0f, 1f) * (pages.size - 1))
+                .roundToInt()
+                .coerceIn(0, pages.size - 1)
+            pendingTargetPageFraction = null
+            pendingStartFromEndInternal = false
         } else if (pendingStartFromEndInternal && pages.isNotEmpty()) {
             currentPage = pages.size - 1
             pendingStartFromEndInternal = false

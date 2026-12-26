@@ -41,6 +41,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.math.abs
+import kotlin.math.roundToInt
 
 class ReaderActivity : AppCompatActivity() {
 
@@ -50,6 +51,17 @@ class ReaderActivity : AppCompatActivity() {
     private var currentChapter = 0
     private var config = ReaderConfig()
     private var barsVisible = false
+    private var sliderVisible = false
+    private var isSliderDragging = false
+    private var currentPageIndex = 0
+    private var currentTotalPages = 1
+    private val tmpViewLoc = IntArray(2)
+    /** 全巻通しスライダー用の章別重み（文字数・画像ページ概算） */
+    private var spineWeights: LongArray = LongArray(0)
+    private var cumSpineWeights: LongArray = LongArray(0)
+    private var totalSpineWeight: Long = 0L
+    private var spineChapterTitles: List<String> = emptyList()
+    private var pendingWebPageFraction: Float? = null
 
     private var downX = 0f
     private var downY = 0f
@@ -71,6 +83,7 @@ class ReaderActivity : AppCompatActivity() {
         setupWebView()
         setupNativeView()
         setupControls()
+        setupPageSlider()
 
         intent.data?.let { uri ->
             binding.progressBar.visibility = View.VISIBLE
@@ -89,7 +102,9 @@ class ReaderActivity : AppCompatActivity() {
                         setupMangaView()
                         loadMangaPages(parsed)
                     } else {
+                        initUniformBookSliderIndex(parsed)
                         loadChapter(0)
+                        buildBookSliderIndexAsync(parsed)
                     }
                 } catch (e: Exception) {
                     Toast.makeText(
@@ -133,6 +148,14 @@ class ReaderActivity : AppCompatActivity() {
                 val dy = abs(ev.y - downY)
                 val dt = SystemClock.elapsedRealtime() - downTime
                 if (dx < 30 && dy < 30 && dt < 300) {
+                    if (sliderVisible) {
+                        binding.sliderBar.getLocationInWindow(tmpViewLoc)
+                        if (downY < tmpViewLoc[1] && ev.y < tmpViewLoc[1]) {
+                            toggleSlider(false)
+                            return true
+                        }
+                        return super.dispatchTouchEvent(ev)
+                    }
                     if (barsVisible) {
                         val handled = super.dispatchTouchEvent(ev)
                         val w = binding.root.width
@@ -140,7 +163,9 @@ class ReaderActivity : AppCompatActivity() {
                         return handled
                     }
                     val w = binding.root.width
+                    val h = binding.root.height
                     when {
+                        h > 0 && ev.y > h * 0.85f -> toggleSlider(true)
                         ev.x < w / 3f -> onLeftTap()
                         ev.x > w * 2f / 3f -> onRightTap()
                         else -> toggleBars()
@@ -149,7 +174,7 @@ class ReaderActivity : AppCompatActivity() {
                 }
             }
         }
-        if (barsVisible) return super.dispatchTouchEvent(ev)
+        if (barsVisible || sliderVisible) return super.dispatchTouchEvent(ev)
         return true
     }
 
@@ -256,7 +281,9 @@ class ReaderActivity : AppCompatActivity() {
             override fun onPageFinished(view: WebView?, url: String?) {
                 super.onPageFinished(view, url)
                 binding.progressBar.visibility = View.GONE
-                view?.evaluateJavascript(pagerJs(), null)
+                val frac = pendingWebPageFraction
+                pendingWebPageFraction = null
+                view?.evaluateJavascript(pagerJs(frac), null)
             }
         }
     }
@@ -265,7 +292,12 @@ class ReaderActivity : AppCompatActivity() {
      * 横書き用ページネーション JS (FolioReader 方式: CSS columns + scrollLeft)。
      * 縦書きは Canvas ネイティブレンダリングを使うので WebView 経路は横書き専用。
      */
-    private fun pagerJs(): String {
+    private fun pagerJs(initialFraction: Float? = null): String {
+        val initFracJs = if (initialFraction != null) {
+            initialFraction.coerceIn(0f, 1f).toString()
+        } else {
+            "null"
+        }
         return """
 (function() {
     function L(m){ try { JpnEpubBridge.log(String(m)); } catch(e){} }
@@ -293,9 +325,11 @@ class ReaderActivity : AppCompatActivity() {
             html.style.width = sw + 'px';
             body.style.width = (sw - pL - pR) + 'px';
             var total = Math.max(1, Math.round(sw / clientW));
-            L('H total='+total+' sw='+sw);
+            var initFrac = $initFracJs;
+            var initPage = (initFrac !== null) ? Math.min(Math.max(0, Math.round(initFrac * (total - 1))), total - 1) : 0;
+            L('H total='+total+' sw='+sw+' initPage='+initPage);
             window.JpnEpubPager = {
-                p: 0, n: total,
+                p: initPage, n: total,
                 next: function() {
                     if (this.p < this.n - 1) { this.p++; this.go(); }
                     else { JpnEpubBridge.nextChapter(); }
@@ -310,7 +344,11 @@ class ReaderActivity : AppCompatActivity() {
                     JpnEpubBridge.onPage(this.p, this.n);
                 }
             };
-            JpnEpubBridge.onPage(0, total);
+            if (initPage > 0) {
+                window.JpnEpubPager.go();
+            } else {
+                JpnEpubBridge.onPage(0, total);
+            }
         }, 300);
     }
     if (document.readyState === 'complete' || document.readyState === 'interactive') {
@@ -330,7 +368,11 @@ class ReaderActivity : AppCompatActivity() {
         binding.btnSettings.setOnClickListener { showSettingsDialog() }
     }
 
-    private fun loadChapter(index: Int, anchorId: String? = null) {
+    private fun loadChapter(
+        index: Int,
+        anchorId: String? = null,
+        targetPageFraction: Float? = null,
+    ) {
         val b = book ?: return
         if (index < 0 || index >= b.spine.size) return
 
@@ -338,13 +380,18 @@ class ReaderActivity : AppCompatActivity() {
         binding.progressBar.visibility = View.VISIBLE
 
         if (useNativeVertical) {
-            loadChapterNative(index, b, anchorId)
+            loadChapterNative(index, b, anchorId, targetPageFraction)
         } else {
-            loadChapterWebView(index)
+            loadChapterWebView(index, targetPageFraction)
         }
     }
 
-    private fun loadChapterNative(index: Int, b: EpubBook, anchorId: String?) {
+    private fun loadChapterNative(
+        index: Int,
+        b: EpubBook,
+        anchorId: String?,
+        targetPageFraction: Float?,
+    ) {
         val spineItem = b.spine[index]
         val chapterDir = spineItem.href.substringBeforeLast('/', "")
         val startFromEnd = pendingStartFromEnd
@@ -360,14 +407,16 @@ class ReaderActivity : AppCompatActivity() {
                 imageResolver = { path -> b.resources[path] },
                 startFromEnd = startFromEnd,
                 targetAnchorId = anchorId,
+                targetPageFraction = targetPageFraction,
                 textOrientationClasses = b.textOrientationClasses,
             )
             binding.progressBar.visibility = View.GONE
         }
     }
 
-    private fun loadChapterWebView(index: Int) {
+    private fun loadChapterWebView(index: Int, targetPageFraction: Float? = null) {
         val r = renderer ?: return
+        pendingWebPageFraction = targetPageFraction
         lifecycleScope.launch {
             val html = withContext(Dispatchers.Default) {
                 r.renderChapter(index)
@@ -387,13 +436,273 @@ class ReaderActivity : AppCompatActivity() {
         if (currentChapter > 0) loadChapter(currentChapter - 1)
     }
 
+    companion object {
+        private const val BOOK_SLIDER_MAX = 1000
+        private val BODY_RE = Regex("""<body\b[^>]*>([\s\S]*?)</body>""", RegexOption.IGNORE_CASE)
+        private val SKIP_WEIGHT_TAG_RE = Regex(
+            """<(rt|rp|script|style)\b[^>]*>[\s\S]*?</\1>""",
+            RegexOption.IGNORE_CASE
+        )
+        private val HTML_TAG_RE = Regex("""<[^>]+>""")
+    }
+
+    private fun buildChapterTitleMap(b: EpubBook): List<String> {
+        val direct = HashMap<Int, String>()
+        for ((entry, _) in flattenToc(b.toc)) {
+            val href = entry.href.substringBefore('#')
+            if (href.isEmpty()) continue
+            val idx = b.spine.indexOfFirst { it.href == href || it.href.endsWith(href) }
+            if (idx >= 0 && !direct.containsKey(idx) && entry.title.isNotBlank()) {
+                direct[idx] = entry.title
+            }
+        }
+        var lastTitle = b.title
+        return List(b.spine.size) { idx ->
+            val t = direct[idx]
+            if (t != null) lastTitle = t
+            lastTitle
+        }
+    }
+
+    private fun applySpineWeights(weights: LongArray, titles: List<String>) {
+        val cum = LongArray(weights.size + 1)
+        var acc = 0L
+        for (i in weights.indices) {
+            cum[i] = acc
+            acc += weights[i].coerceAtLeast(1L)
+        }
+        cum[weights.size] = acc
+        spineWeights = weights
+        cumSpineWeights = cum
+        totalSpineWeight = acc.coerceAtLeast(1L)
+        spineChapterTitles = titles
+    }
+
+    private fun initUniformBookSliderIndex(b: EpubBook) {
+        val weights = LongArray(b.spine.size) { 1L }
+        val titles = buildChapterTitleMap(b)
+        applySpineWeights(weights, titles)
+    }
+
+    private fun buildBookSliderIndexAsync(b: EpubBook) {
+        val titles = buildChapterTitleMap(b)
+        lifecycleScope.launch {
+            val weights = withContext(Dispatchers.Default) {
+                LongArray(b.spine.size) { idx ->
+                    val data = b.resources[b.spine[idx].href] ?: return@LongArray 1L
+                    estimateSpineWeight(data)
+                }
+            }
+            if (book !== b) return@launch
+            applySpineWeights(weights, titles)
+            if (!isSliderDragging) {
+                syncPageSlider(currentPageIndex, currentTotalPages)
+            }
+        }
+    }
+
+    private fun estimateSpineWeight(data: ByteArray): Long {
+        val html = try {
+            EpubParser.decodeWithDetection(data)
+        } catch (_: Throwable) {
+            return 1L
+        }
+        val body = BODY_RE.find(html)?.groupValues?.get(1) ?: html
+        val hasMedia = body.contains("<img", ignoreCase = true) ||
+            body.contains("<svg", ignoreCase = true) ||
+            body.contains("<image", ignoreCase = true)
+        val textLen = body
+            .replace(SKIP_WEIGHT_TAG_RE, "")
+            .replace(HTML_TAG_RE, "")
+            .count { !it.isWhitespace() }
+            .toLong()
+        return when {
+            textLen > 0L -> textLen + if (hasMedia && textLen < 50L) 400L else 0L
+            hasMedia -> 400L
+            else -> 1L
+        }
+    }
+
+    /** (chapterIndex, fractionWithinChapter [0f..1f]) */
+    private fun bookFractionToTarget(globalFrac: Float): Pair<Int, Float> {
+        val b = book ?: return 0 to 0f
+        if (b.spine.isEmpty() || spineWeights.size != b.spine.size || totalSpineWeight <= 0L) {
+            return 0 to 0f
+        }
+        val clamped = globalFrac.coerceIn(0f, 1f)
+        if (clamped >= 1f) {
+            var lastIdx = b.spine.lastIndex
+            while (lastIdx > 0 && spineWeights[lastIdx] <= 1L) lastIdx--
+            return lastIdx to 1f
+        }
+        val targetWeight = clamped.toDouble() * totalSpineWeight.toDouble()
+        var chosen = b.spine.lastIndex
+        for (i in spineWeights.indices) {
+            if (targetWeight < cumSpineWeights[i + 1].toDouble()) {
+                chosen = i
+                break
+            }
+        }
+        val span = spineWeights[chosen].coerceAtLeast(1L).toDouble()
+        val fracInChapter = ((targetWeight - cumSpineWeights[chosen].toDouble()) / span)
+            .toFloat()
+            .coerceIn(0f, 1f)
+        return chosen to fracInChapter
+    }
+
+    private fun targetToBookFraction(chapterIdx: Int, page: Int, totalPages: Int): Float {
+        val b = book ?: return 0f
+        if (b.spine.isEmpty() || spineWeights.size != b.spine.size || totalSpineWeight <= 0L) {
+            val safeTotal = totalPages.coerceAtLeast(1)
+            return if (safeTotal <= 1) 0f else page.toFloat() / (safeTotal - 1).toFloat()
+        }
+        val c = chapterIdx.coerceIn(0, b.spine.lastIndex)
+        val safeTotal = totalPages.coerceAtLeast(1)
+        val pageFrac = if (safeTotal <= 1) 0f else page.coerceIn(0, safeTotal - 1).toFloat() / (safeTotal - 1).toFloat()
+        val pos = cumSpineWeights[c].toDouble() + pageFrac.toDouble() * spineWeights[c].coerceAtLeast(1L).toDouble()
+        return (pos / totalSpineWeight.toDouble()).toFloat().coerceIn(0f, 1f)
+    }
+
+    private fun setupPageSlider() {
+        updateSliderDirection()
+        binding.seekPageSlider.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onStartTrackingTouch(sb: SeekBar?) {
+                isSliderDragging = true
+            }
+
+            override fun onProgressChanged(sb: SeekBar?, progress: Int, fromUser: Boolean) {
+                if (!fromUser) return
+                if (isMangaMode) {
+                    updateMangaSliderLabels(progress, currentTotalPages)
+                } else {
+                    val globalFrac = progress.toFloat() / BOOK_SLIDER_MAX.toFloat()
+                    val (targetChapter, fracInChapter) = bookFractionToTarget(globalFrac)
+                    val estPage = if (targetChapter == currentChapter) {
+                        (fracInChapter * (currentTotalPages - 1).coerceAtLeast(0))
+                            .roundToInt()
+                            .coerceIn(0, (currentTotalPages - 1).coerceAtLeast(0))
+                    } else null
+                    updateBookSliderLabels(targetChapter, globalFrac, estPage, if (targetChapter == currentChapter) currentTotalPages else null)
+                    // 同一章内のドラッグは即時反映（別章は離した時にロード）
+                    if (useNativeVertical && targetChapter == currentChapter && estPage != null) {
+                        binding.verticalView.jumpToPage(estPage)
+                    }
+                }
+            }
+
+            override fun onStopTrackingTouch(sb: SeekBar?) {
+                val target = sb?.progress ?: 0
+                isSliderDragging = false
+                if (isMangaMode) {
+                    binding.mangaView.jumpToPage(target)
+                } else {
+                    val globalFrac = target.toFloat() / BOOK_SLIDER_MAX.toFloat()
+                    val (targetChapter, fracInChapter) = bookFractionToTarget(globalFrac)
+                    if (targetChapter == currentChapter) {
+                        val pageIdx = (fracInChapter * (currentTotalPages - 1).coerceAtLeast(0))
+                            .roundToInt()
+                            .coerceIn(0, (currentTotalPages - 1).coerceAtLeast(0))
+                        if (useNativeVertical) {
+                            binding.verticalView.jumpToPage(pageIdx)
+                        } else {
+                            binding.webView.evaluateJavascript(
+                                "if(window.JpnEpubPager){window.JpnEpubPager.p=Math.min(Math.max(0,$pageIdx),window.JpnEpubPager.n-1);window.JpnEpubPager.go();}",
+                                null
+                            )
+                        }
+                    } else {
+                        loadChapter(targetChapter, targetPageFraction = fracInChapter)
+                    }
+                }
+            }
+        })
+    }
+
+    private fun updateSliderDirection() {
+        binding.seekPageSlider.layoutDirection =
+            if (config.rtlPageTurn) View.LAYOUT_DIRECTION_RTL else View.LAYOUT_DIRECTION_LTR
+    }
+
+    private fun updateMangaSliderLabels(page: Int, totalPages: Int) {
+        val safeTotal = totalPages.coerceAtLeast(1)
+        val safePage = page.coerceIn(0, safeTotal - 1)
+        val percent = (((safePage + 1) * 100f) / safeTotal).toInt().coerceIn(0, 100)
+        binding.tvSliderPercent.text = "$percent%"
+        binding.tvSliderPage.text = "${safePage + 1} / $safeTotal"
+    }
+
+    private fun updateBookSliderLabels(
+        chapterIdx: Int,
+        globalFrac: Float,
+        pageInChapter: Int?,
+        totalPagesInChapter: Int?,
+    ) {
+        val b = book ?: return
+        val percent = (globalFrac * 100f).roundToInt().coerceIn(0, 100)
+        val title = spineChapterTitles.getOrNull(chapterIdx)?.takeIf { it.isNotBlank() } ?: b.title
+        binding.tvSliderPercent.text = "$percent%"
+        binding.tvSliderPage.text = if (pageInChapter != null && totalPagesInChapter != null) {
+            "$title  ${pageInChapter + 1}/$totalPagesInChapter (${chapterIdx + 1}/${b.spine.size}章)"
+        } else {
+            "$title  (${chapterIdx + 1}/${b.spine.size}章)"
+        }
+    }
+
+    private fun syncPageSlider(page: Int, totalPages: Int) {
+        val safeTotal = totalPages.coerceAtLeast(1)
+        val safePage = page.coerceIn(0, safeTotal - 1)
+        if (isMangaMode) {
+            binding.seekPageSlider.isEnabled = safeTotal > 1
+            binding.seekPageSlider.max = (safeTotal - 1).coerceAtLeast(0)
+            binding.seekPageSlider.progress = safePage
+            updateMangaSliderLabels(safePage, safeTotal)
+        } else {
+            val spineSize = book?.spine?.size ?: 0
+            val enabled = spineSize > 1 || safeTotal > 1
+            binding.seekPageSlider.isEnabled = enabled
+            binding.seekPageSlider.max = BOOK_SLIDER_MAX
+            val frac = targetToBookFraction(currentChapter, safePage, safeTotal)
+            binding.seekPageSlider.progress = (frac * BOOK_SLIDER_MAX).roundToInt().coerceIn(0, BOOK_SLIDER_MAX)
+            updateBookSliderLabels(currentChapter, frac, safePage, safeTotal)
+        }
+    }
+
+    private fun toggleSlider(show: Boolean = !sliderVisible) {
+        sliderVisible = show
+        if (show) {
+            if (barsVisible) {
+                barsVisible = false
+                binding.topBar.visibility = View.GONE
+                binding.bottomBar.visibility = View.GONE
+            }
+            updateSliderDirection()
+            syncPageSlider(currentPageIndex, currentTotalPages)
+            binding.sliderBar.visibility = View.VISIBLE
+        } else {
+            isSliderDragging = false
+            binding.sliderBar.visibility = View.GONE
+        }
+    }
+
     private fun updateProgress(page: Int, totalPages: Int) {
         val b = book ?: return
-        binding.tvProgress.text = "${page + 1}/$totalPages (${currentChapter + 1}/${b.spine.size}章)"
+        val safeTotal = totalPages.coerceAtLeast(1)
+        val safePage = page.coerceIn(0, safeTotal - 1)
+        currentPageIndex = safePage
+        currentTotalPages = safeTotal
+        binding.tvProgress.text = "${safePage + 1}/$safeTotal (${currentChapter + 1}/${b.spine.size}章)"
+        if (!isSliderDragging) {
+            syncPageSlider(safePage, safeTotal)
+        }
     }
 
     private fun toggleBars() {
         barsVisible = !barsVisible
+        if (barsVisible && sliderVisible) {
+            sliderVisible = false
+            isSliderDragging = false
+            binding.sliderBar.visibility = View.GONE
+        }
         val v = if (barsVisible) View.VISIBLE else View.GONE
         binding.topBar.visibility = v
         binding.bottomBar.visibility = v
@@ -636,6 +945,7 @@ class ReaderActivity : AppCompatActivity() {
                     darkMode = config.darkMode,
                     bold = config.bold,
                 )
+                updateSliderDirection()
                 showActiveRenderer()
                 if (isMangaMode) {
                     book?.let { loadMangaPages(it) }
