@@ -4,6 +4,28 @@ All notable changes to JPN-EPUB-Reader are documented in this file.
 The project follows a loose `MAJOR.MINOR` numbering scheme with no
 semantic-version guarantees yet.
 
+## v1.20
+
+### ReaderActivity — add bottom whole-book page slider with cross-chapter seeking
+
+- **Feature:** Added a minimal bottom page slider overlay (`sliderBar`) toggled by tapping the bottom 15% of the screen, allowing forward/backward navigation across the entire book.
+- **Behavior:**
+  - **Whole-book seeking (text EPUBs):** Estimates per-spine content weight asynchronously on `Dispatchers.Default` (visible character count with `<rt>`, `<rp>`, `<script>`, `<style>`, tags, and whitespace stripped; `400` for image-only pages; `1` for empty spacers) to map a 0–1000 slider range across all chapters. Dragging within the current chapter updates `VerticalEpubView` live; dragging to another chapter shows the target chapter title, chapter number, and whole-book percentage live and loads that chapter at the target fractional page position on release (supported in both `VerticalEpubView` and `WebView`). Trailing empty spacer chapters are skipped when seeking to 100%.
+  - **Manga EPUBs:** Seeks directly across the flat full-book page list on release.
+  - **RTL support:** Mirrors `SeekBar` direction automatically when `rtlPageTurn` is enabled so page 1 starts on the right edge, matching vertical Japanese reading order.
+  - **Touch handling:** Tapping outside (above) the slider overlay dismisses it without turning a page; toggling the main overlay bars and the slider bar are mutually exclusive.
+- **UI:** Semi-transparent dark bottom overlay with centered chapter/page label, thin translucent track with coral-red progress/thumb drawables, and right-aligned percentage indicator.
+
+### Files touched
+
+```
+app/src/main/java/com/jpnepub/reader/ui/ReaderActivity.kt
+app/src/main/java/com/jpnepub/reader/vrender/VerticalEpubView.kt
+app/src/main/res/layout/activity_reader.xml
+app/src/main/res/drawable/page_slider_progress.xml
+app/src/main/res/drawable/page_slider_thumb.xml
+```
+
 ## v1.19
 
 ### EpubParser — prioritize OPF `properties="nav"` over NCX and preserve nested `navPoint` hierarchy
