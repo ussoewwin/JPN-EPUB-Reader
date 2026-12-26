@@ -41,7 +41,11 @@ slapped on. It is a custom `View` that:
 - Rotates Latin letters, half-width kana, dashes, and horizontal
   ellipses 90 degrees clockwise **around the actual ink bounding box**,
   then re-centers them to the column axis — so `A`, `...`, `--`, and
-  `─` all sit cleanly on the vertical line.
+  `─` all sit cleanly on the vertical line. When applying Canvas
+  rotation, OpenType `'vert'` is temporarily cleared so wavy dashes
+  and tildes are not double-rotated; runs carrying CSS
+  `text-orientation: sideways` / `upright` classes (collected into
+  `EpubBook.textOrientationClasses`) skip extra Canvas rotation.
 - Shifts Japanese opening / closing brackets (`「『（`, `」』）`) into
   their proper half of the em-box per JLReq / JIS X 4051, eliminating
   the usual "brackets collide with the preceding character" bug.
@@ -49,28 +53,48 @@ slapped on. It is a custom `View` that:
   (!, ?, %) to their full-width counterparts so numerals read
   naturally upright in a vertical column.
 - Supports inline gaiji (external / legacy-form kanji) images that
-  most Japanese e-books use. `VerticalLayoutEngine` reads each
-  `<img>` / SVG `<image>` `class` and classifies the bitmap as
-  **GAIJI** (character-sized inline in the em-box), **FULLPAGE**
-  (cover / full-bleed plate), or **HALFPAGE** (centered body
-  illustration). Publisher classes such as `gaiji`, `gaiji-line`,
-  `fit`, `cover`, and `inline_01` are honoured first; small
-  unclassified bitmaps fall back to dimension heuristics so tall
-  plates are not shrunk to a single character slot.
+  most Japanese e-books use. `ImageRoleClassifier` and
+  `VerticalLayoutEngine` read each `<img>` / SVG `<image>` `class` and
+  classify the bitmap as **GAIJI** (character-sized inline in the
+  em-box), **FULLPAGE** (cover / full-bleed plate), or **HALFPAGE**
+  (centered body illustration). Publisher classes such as `gaiji`,
+  `gaiji-line`, suffix-less `class_s*` digit stems (e.g. `class_s3*`,
+  `class_s2K*`, `class_s9GY`), `fit`, `cover`, and `inline_01` are
+  honoured first; small unclassified bitmaps fall back to dimension
+  heuristics so tall plates are not shrunk to a single character slot.
 
 ### Reader features
 
 - EPUB 2 and EPUB 3, including books opened via `content://` URIs
   (OPF discovery uses a cache-temp `ZipFile` pipeline with tolerant
   path resolution).
-- **Table of contents:** EPUB3 `nav` / NCX hierarchy; page-list and
-  landmark navs are ignored. Synthetic subheadings for `<h*>` and
-  `font-1emNN` patterns without `id`; fragment-range grouping for
-  heavily fragmented spines; chapter lists parsed from in-book TOC
-  pages (sparse-nav reprints with cross-file links only in
-  the body TOC).
-- Chapter navigation: previous / next chapter and a table-of-contents
-  jump.
+- **Table of contents:** Resolves TOC sources in spec order:
+  (1) OPF manifest `properties="nav"`, (2) EPUB 2 NCX
+  (`application/x-dtbncx+xml`), and (3) fallback scan of
+  `<nav epub:type="toc">` only when neither is declared (preventing
+  broken in-book `<nav>` pages in EPUB 2.0 files from overriding a
+  valid `toc.ncx`). Preserves nested NCX `<navPoint>` parent/child
+  hierarchies via a stack-based parser. Page-list and landmark navs
+  are ignored. Synthetic subheadings for `<h*>` and `font-1emNN`
+  patterns without `id`; fragment-range grouping for heavily
+  fragmented spines; chapter lists parsed from in-book TOC pages
+  (sparse-nav reprints with cross-file links only in the body TOC).
+- Chapter navigation: previous / next chapter, table-of-contents jump,
+  and a **whole-book page slider** overlay (tapping the bottom 15% of
+  the screen) with cross-chapter seeking:
+  - For text EPUBs, estimates per-spine content weights asynchronously
+    on `Dispatchers.Default` (visible characters minus `<rt>`/`<rp>`/
+    `<script>`/`<style>`/tags/whitespace, `400` for image-only pages,
+    `1` for empty spacers) to map a 0–1000 range across all chapters.
+    Dragging within the current chapter updates `VerticalEpubView`
+    live; dragging across chapters previews the target chapter title,
+    chapter number, and whole-book percentage and loads that chapter at
+    the fractional page position on release (`VerticalEpubView` and
+    `WebView`).
+  - For manga EPUBs, seeks across the flat full-book page list on
+    release.
+  - Mirrors `SeekBar` direction automatically when `rtlPageTurn` is
+    enabled so page 1 starts on the right edge.
 - **Rendering routes** (chosen when the book opens):
   - **VerticalEpubView** — native Canvas vertical typesetter (default
     for Japanese vertical fiction).
@@ -86,8 +110,9 @@ slapped on. It is a custom `View` that:
 - Bold text toggle (uses real bold glyphs from Noto Serif CJK JP when
   available, with a synthesized fake-bold fallback).
 - Tap-zone page turning: left third = previous page, right third =
-  next page, center = toggle menu bars. Direction is swappable to
-  match right-to-left reading of Japanese books.
+  next page, center = toggle menu bars, bottom 15% = toggle whole-book
+  page slider. Direction is swappable to match right-to-left reading
+  of Japanese books.
 
 ## Build
 
@@ -95,7 +120,7 @@ slapped on. It is a custom `View` that:
 
 - Android Studio Hedgehog (2023.1.1) or newer
 - JDK 17
-- Android SDK 34+
+- Android SDK 34+ (`minSdk 26`, `targetSdk 35`, `compileSdk 36`)
 
 ### Steps
 
@@ -116,22 +141,22 @@ The resulting APK is named `JPN-EPUB-Reader-1.0.0-debug.apk` under
 ```
 app/src/main/java/com/jpnepub/reader/
 +-- epub/
-|   +-- EpubParser.kt          EPUB parse, TOC, encoding, manga detection
-|   +-- EpubBook.kt            EPUB metadata and resource index
+|   +-- EpubParser.kt            EPUB parse, TOC, encoding, manga & orientation scan
 +-- renderer/
-|   +-- EpubRenderer.kt        HTML preparation for the WebView
-|   +-- ReaderConfig.kt        Reader settings (persisted)
+|   +-- EpubRenderer.kt          HTML preparation for the WebView
+|   +-- ReaderConfig.kt          Reader settings (persisted)
 +-- manga/
-|   +-- MangaView.kt           High-performance native Manga viewer
+|   +-- MangaView.kt             High-performance native Manga viewer
 +-- vrender/
-|   +-- ContentNode.kt         Semantic content unit (TextRun / Ruby / Image / breaks)
-|   +-- ContentExtractor.kt    XHTML -> ContentNode conversion
+|   +-- ContentNode.kt           Semantic content unit (TextRun / Ruby / Image / breaks)
+|   +-- ContentExtractor.kt      XHTML -> ContentNode conversion
+|   +-- ImageRoleClassifier.kt   Gaiji / half-page / full-page image role scoring
 |   +-- VerticalLayoutEngine.kt  Pure typesetter (ContentNode -> positioned glyphs)
-|   +-- VerticalEpubView.kt    Custom View that draws positioned glyphs on a Canvas
+|   +-- VerticalEpubView.kt      Custom View that draws positioned glyphs on a Canvas
 +-- ui/
-    +-- MainActivity.kt        Bookshelf screen
-    +-- BookshelfAdapter.kt    Bookshelf list
-    +-- ReaderActivity.kt      Reader screen (dynamically routes to MangaView or text engines)
+    +-- MainActivity.kt          Bookshelf screen
+    +-- BookshelfAdapter.kt      Bookshelf list
+    +-- ReaderActivity.kt        Reader screen (engine routing, TOC, whole-book slider)
 ```
 
 ## Root causes of mojibake and how this project fixes each one
@@ -148,6 +173,7 @@ app/src/main/java/com/jpnepub/reader/
 
 ## Changelog
 
+The most recent release is **v1.20**.
 See [`md/changelog.md`](md/changelog.md) for the full release history.
 
 ## License
